@@ -1,26 +1,19 @@
 # Provisioning Assets
 
-This directory contains the local files that are layered on top of the pinned upstream repositories during provisioning. [OVERRIDES.md](OVERRIDES.md) describes how each override and provisioning edit differs from upstream.
+This directory contains the patches applied to the pinned upstream repositories during provisioning, and the project files installed into the provisioned simulator. [OVERRIDES.md](OVERRIDES.md) describes every difference from upstream.
 
 ## Layout
 
 ```text
-library_overrides/
-  data-science-simulator/
-    tidepool_data_science_simulator/
-      makedata/make_patient.py
-      models/patient.py
-      models/swift_controller.py
-  tidepool-data-science-models/
-    tidepool_data_science_models/
-      models/simple_metabolism_model.py
-      models/treatment_models.py
 patches/
   LoopAlgorithm-linux-swift5-language-mode.patch
   LoopAlgorithmToPython-loop-quantity-port.patch
+  data-science-simulator-debug-artifacts-opt-in.patch
+  data-science-simulator-pin-data-science-models.patch
 preset_validation/
   project/
     t1dexi_preset_validation.py
+    loop_config.py
     param_values.py
     tidepool_helmsley_preset_virtual_patients.csv
   reference/
@@ -31,7 +24,7 @@ preset_intervention_comparison/
     preset_intervention_comparison.py
 ```
 
-`scripts/provision.sh` applies `patches/` to the pinned Swift checkouts, copies `library_overrides/` into the provisioned simulator checkout and conda environment, then copies the three `preset_validation/project/` files listed above into:
+`scripts/provision.sh` applies `patches/` to the pinned checkouts, then copies the four `preset_validation/project/` files listed above into:
 
 ```text
 workspace/data-science-simulator/tidepool_data_science_simulator/projects/presets/
@@ -45,14 +38,17 @@ workspace/data-science-simulator/tidepool_data_science_simulator/projects/preset
 
 Only the listed files are copied. Other files added to these project directories are not installed until `provision.sh` copies them.
 
-`models/swift_controller.py` reads two optional controller settings from `controller_config.controller_settings`:
+`loop_config.py` holds everything the projects need beyond upstream's defaults, and both projects import
+it. The simulator itself is not modified. It provides:
 
-- `insulin_type`: the LoopAlgorithm insulin type for dose sizing and for every dose in the history (default `novolog`, which runs on the `rapidActingAdult` model). The preset intervention comparison sets `rapidActingAdult`, `rapidActingChild`, or `fiasp`.
-- `emulation`: passed to LoopAlgorithm's `AlgorithmEmulationOptions`. With `loop-1.0`, the controller also switches to temp-basal-only dosing, as Tidepool Loop 1.0 did.
+- `build_controller_config`: controller settings, including the insulin type (upstream's `model` setting, default `novolog`) and the automatic bolus factor.
+- `PresetSwiftLoopController`: adds `emulation` (with `loop-1.0` also switching to temp-basal-only dosing, as Tidepool Loop 1.0 did), tags every dose in the history with the insulin type, and applies `pump_config.target_override` of `(start, end, lower, upper)`. While a decision time falls in `[start, end)`, Loop receives that range as its only target segment, so the whole forecast is corrected to the override target instead of each forecast point's scheduled target.
+- `build_heart_rate_trace`: the activity's heart-rate trace.
+- `NoScheduledBasalRecordingPump`: used only to reproduce results from before upstream's initial-IOB fix.
 
-The preset intervention comparison sets both at controller construction, so the t=0 recommendation also uses them. See the top-level README for the comparison's arms and output layout.
-
-`models/swift_controller.py` also supports an optional `pump_config.target_override` of `(start, end, lower, upper)`. While a decision time falls in `[start, end)`, the controller sends Loop that range as the only target segment, so the whole forecast is corrected to the override target instead of each forecast point's scheduled target. The preset script sets it for the raised activity target.
+The preset intervention comparison passes its arm's emulation and insulin type through the simulation
+builder, so the t=0 recommendation also uses them. See the top-level README for the comparison's arms and
+output layout, and OVERRIDES.md for the validation switches.
 
 The preset script runs all three noise conditions (`nonoise`, `samplenoise`, `fullnoise`) by default. Set `PRESET_NOISE_CONDITIONS` to a comma-separated subset (for example `PRESET_NOISE_CONDITIONS=nonoise`) to run only some of them.
 

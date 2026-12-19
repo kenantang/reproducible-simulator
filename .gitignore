@@ -1,5 +1,7 @@
 # Provisioned workspace output
 workspace/
+# Additional provisioned workspaces, e.g. --workspace workspace-upstream
+workspace-*/
 
 # Large validation reference artifact, downloaded separately
 provisioning_assets/preset_validation/reference/*.zip

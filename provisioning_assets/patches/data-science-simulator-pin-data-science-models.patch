@@ -1,0 +1,28 @@
+Pin tidepool-data-science-models to a commit instead of a moving branch.
+
+conda-environment-swift.yml installs data-science-models from the branch
+sf/incorporate_pa, which patient.py needs for its physical-activity parameters
+(w_hr/a/tau/n). A branch name moves, so two people provisioning on different days
+can get different code from identical instructions. 5513c05 is that branch's tip
+as of 2026-12-19.
+
+Note: sf/incorporate_pa is not based on current main. It forks from 9ae54a34 and
+does not contain main's five later commits, including "Add tau parameters for
+Novolog insulin type in SimpleMetabolismModel". Pinning freezes that state rather
+than causing it. If upstream ever deletes the branch this commit may become
+unfetchable; vendor or fork the package if that happens.
+
+diff --git a/conda-environment-swift.yml b/conda-environment-swift.yml
+index 9eb9750a..d38eb6f7 100644
+--- a/conda-environment-swift.yml
++++ b/conda-environment-swift.yml
+@@ -32,7 +32,7 @@ dependencies:
+     # Pinned to sf/incorporate_pa (not yet merged to main) -- patient.py's
+     # VirtualPatient.instantiate_metabolism_model() requires the w_hr/a/tau/n
+     # physical-activity params this branch adds to SimpleMetabolismModel.
+-    - git+https://github.com/tidepool-org/data-science-models@sf/incorporate_pa
++    - git+https://github.com/tidepool-org/data-science-models@5513c05291439a26d96b3793d8d300f8a484b7fd
+     - git+https://github.com/tidepool-org/Pyloopkit
+     - git+https://github.com/tidepool-org/data-science-metrics
+     - -e ../LoopAlgorithmToPython
+\ No newline at end of file

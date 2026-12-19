@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 DATA_SCIENCE_SIMULATOR_REPO="https://github.com/tidepool-org/data-science-simulator.git"
-DATA_SCIENCE_SIMULATOR_COMMIT="2f486457c36a96331571bf355324d19cc99a900f"
+DATA_SCIENCE_SIMULATOR_COMMIT="26eaf03037c7e3038da223affaff1e3be7fd9842"
 
 LOOP_ALGORITHM_TO_PYTHON_REPO="https://github.com/tidepool-org/LoopAlgorithmToPython.git"
 LOOP_ALGORITHM_TO_PYTHON_COMMIT="d555ca707dab46b42c9485a3925e263bb09e021a"
@@ -20,8 +20,6 @@ WORKSPACE_DIR="${WORKSPACE_DIR:-${REPRO_ROOT}/workspace}"
 TOOLS_DIR_WAS_SET="${TOOLS_DIR+x}"
 TOOLS_DIR="${TOOLS_DIR:-${WORKSPACE_DIR}/.toolchains}"
 PROVISIONING_ASSETS_DIR="${REPRO_ROOT}/provisioning_assets"
-SIMULATOR_LIBRARY_OVERRIDE_DIR="${PROVISIONING_ASSETS_DIR}/library_overrides/data-science-simulator/tidepool_data_science_simulator"
-CONDA_LIBRARY_OVERRIDE_DIR="${PROVISIONING_ASSETS_DIR}/library_overrides/tidepool-data-science-models/tidepool_data_science_models"
 PRESET_PROJECT_ASSETS_DIR="${PROVISIONING_ASSETS_DIR}/preset_validation/project"
 PRESET_INTERVENTION_PROJECT_ASSETS_DIR="${PROVISIONING_ASSETS_DIR}/preset_intervention_comparison/project"
 PATCHES_DIR="${PROVISIONING_ASSETS_DIR}/patches"
@@ -376,35 +374,6 @@ patch_loop_algorithm_dependency() {
   mv "${tmp_file}" "${package_file}"
 }
 
-patch_simulator_setup_for_editable_install() {
-  local simulator_dir setup_file tmp_file
-  simulator_dir="$1"
-  setup_file="${simulator_dir}/setup.py"
-
-  [ -f "${setup_file}" ] || return 0
-  grep -q "tidepool_data_science_simulator.vizualization" "${setup_file}" || return 0
-
-  log "Patching simulator setup.py package typo for editable install"
-  tmp_file="$(mktemp)"
-  awk '
-    /tidepool_data_science_simulator\.vizualization/ {
-      sub(/vizualization/, "visualization")
-    }
-    { print }
-  ' "${setup_file}" > "${tmp_file}"
-  mv "${tmp_file}" "${setup_file}"
-}
-
-copy_required_file() {
-  local src dest
-  src="$1"
-  dest="$2"
-
-  [ -f "${src}" ] || die "missing source file: ${src}"
-  [ -f "${dest}" ] || die "missing destination file to replace: ${dest}"
-  cp "${src}" "${dest}"
-}
-
 copy_asset_file() {
   local src dest
   src="$1"
@@ -412,179 +381,6 @@ copy_asset_file() {
 
   [ -f "${src}" ] || die "missing source file: ${src}"
   cp "${src}" "${dest}"
-}
-
-patch_presets_measure_support() {
-  local simulator_dir measures_file
-  simulator_dir="$1"
-  measures_file="${simulator_dir}/tidepool_data_science_simulator/models/measures.py"
-
-  grep -q '^class PhysicalActivity' "${measures_file}" && grep -q '^class HeartRateTrace' "${measures_file}" && return 0
-
-  log "Adding preset physical-activity measures"
-  cat >> "${measures_file}" <<'PY'
-
-
-class PhysicalActivity(object):
-    def __init__(self, activity, duration):
-        self.activity = activity
-        self.duration = int(duration)
-
-    def __repr__(self):
-        return "{} {}min".format(self.activity, self.duration)
-
-
-class HeartRateTrace(object):
-    def __init__(self, datetimes=None, values=None):
-        self.datetimes = datetimes or []
-        self.hr_values = values or []
-        self._hr_by_datetime = dict(zip(self.datetimes, self.hr_values))
-
-    def get_heart_rate(self, time):
-        return self._hr_by_datetime.get(time, 0)
-PY
-}
-
-patch_presets_event_support() {
-  local simulator_dir events_file
-  simulator_dir="$1"
-  events_file="${simulator_dir}/tidepool_data_science_simulator/models/events.py"
-
-  grep -q '^class PhysicalActivityTimeline' "${events_file}" && return 0
-
-  log "Adding preset physical-activity timeline"
-  cat >> "${events_file}" <<'PY'
-
-
-from tidepool_data_science_simulator.models.measures import PhysicalActivity
-
-
-class PhysicalActivityTimeline(EventTimeline):
-    def __init__(self, datetimes=None, events=None):
-        super().__init__(datetimes, events)
-        self.event_type = PhysicalActivity
-PY
-}
-
-patch_presets_patient_config_support() {
-  local simulator_dir parser_file tmp_file
-  simulator_dir="$1"
-  parser_file="${simulator_dir}/tidepool_data_science_simulator/makedata/scenario_parser.py"
-
-  grep -q 'pa_timeline=None' "${parser_file}" && return 0
-
-  log "Adding preset physical-activity field to PatientConfig"
-  tmp_file="$(mktemp)"
-  awk '
-    /        action_timeline,/ {
-      print
-      print "        pa_timeline=None,"
-      next
-    }
-    /        self.action_timeline = action_timeline/ {
-      print
-      print "        self.pa_timeline = pa_timeline"
-      next
-    }
-    { print }
-  ' "${parser_file}" > "${tmp_file}"
-  mv "${tmp_file}" "${parser_file}"
-}
-
-patch_schedule_override_window_support() {
-  local simulator_dir simulation_file tmp_file
-  simulator_dir="$1"
-  simulation_file="${simulator_dir}/tidepool_data_science_simulator/models/simulation.py"
-
-  grep -q 'override_end_time = getattr(self, "override_end_time", None)' "${simulation_file}" && return 0
-
-  log "Adding bounded preset override support"
-  tmp_file="$(mktemp)"
-  awk '
-    /    def set_override\(self, percentage_change\):/ {
-      in_set_override = 1
-      print
-      next
-    }
-    in_set_override && /    def unset_override\(self\):/ {
-      in_set_override = 0
-      print
-      next
-    }
-    in_set_override && /        for \(start_time, end_time\), setting in self.schedule.items\(\):/ {
-      print "        override_end_time = getattr(self, \"override_end_time\", None)"
-      print
-      print "            if override_end_time is not None and end_time > override_end_time:"
-      print "                continue"
-      next
-    }
-    { print }
-  ' "${simulation_file}" > "${tmp_file}"
-  mv "${tmp_file}" "${simulation_file}"
-}
-
-patch_presets_controller_defaults() {
-  local simulator_dir controller_file tmp_file
-  simulator_dir="$1"
-  controller_file="${simulator_dir}/tidepool_data_science_simulator/makedata/make_controller.py"
-
-  grep -q '"maximum_autobolus": None' "${controller_file}" && grep -q '"partial_application_factor": 0.4' "${controller_file}" && return 0
-
-  log "Setting preset controller defaults"
-  tmp_file="$(mktemp)"
-  awk '
-    /"maximum_autobolus": 0\.0,/ {
-      sub(/0\.0/, "None")
-    }
-    /"partial_application_factor": None,/ {
-      sub(/None/, "0.4")
-    }
-    /"partial_application_factor": 0\.0,/ {
-      sub(/0\.0/, "0.4")
-    }
-    { print }
-  ' "${controller_file}" > "${tmp_file}"
-  mv "${tmp_file}" "${controller_file}"
-}
-
-patch_presets_supporting_types() {
-  local simulator_dir
-  simulator_dir="$1"
-
-  patch_presets_measure_support "${simulator_dir}"
-  patch_presets_event_support "${simulator_dir}"
-  patch_presets_patient_config_support "${simulator_dir}"
-  patch_schedule_override_window_support "${simulator_dir}"
-  patch_presets_controller_defaults "${simulator_dir}"
-}
-
-replace_simulator_library_scripts() {
-  local simulator_dir
-  simulator_dir="$1"
-
-  log "Replacing simulator library scripts from ${SIMULATOR_LIBRARY_OVERRIDE_DIR}"
-  copy_required_file "${SIMULATOR_LIBRARY_OVERRIDE_DIR}/models/patient.py" "${simulator_dir}/tidepool_data_science_simulator/models/patient.py"
-  copy_required_file "${SIMULATOR_LIBRARY_OVERRIDE_DIR}/makedata/make_patient.py" "${simulator_dir}/tidepool_data_science_simulator/makedata/make_patient.py"
-  copy_required_file "${SIMULATOR_LIBRARY_OVERRIDE_DIR}/models/swift_controller.py" "${simulator_dir}/tidepool_data_science_simulator/models/swift_controller.py"
-  patch_presets_supporting_types "${simulator_dir}"
-}
-
-conda_site_packages_dir() {
-  local conda_bin
-  conda_bin="$1"
-
-  "${conda_bin}" run -n "${CONDA_ENV_NAME}" python -c 'import site; paths = site.getsitepackages(); print(next((path for path in paths if path.endswith("site-packages")), paths[0]))'
-}
-
-replace_conda_library_scripts() {
-  local conda_bin site_packages model_dir
-  conda_bin="$(find_conda_frontend)"
-  site_packages="$(conda_site_packages_dir "${conda_bin}")"
-  model_dir="${site_packages}/tidepool_data_science_models/models"
-
-  log "Replacing conda library scripts in ${model_dir}"
-  copy_required_file "${CONDA_LIBRARY_OVERRIDE_DIR}/models/treatment_models.py" "${model_dir}/treatment_models.py"
-  copy_required_file "${CONDA_LIBRARY_OVERRIDE_DIR}/models/simple_metabolism_model.py" "${model_dir}/simple_metabolism_model.py"
 }
 
 copy_preset_project_assets() {
@@ -597,6 +393,7 @@ copy_preset_project_assets() {
   copy_asset_file "${PRESET_PROJECT_ASSETS_DIR}/t1dexi_preset_validation.py" "${presets_dir}/t1dexi_preset_validation.py"
   copy_asset_file "${PRESET_PROJECT_ASSETS_DIR}/tidepool_helmsley_preset_virtual_patients.csv" "${presets_dir}/tidepool_helmsley_preset_virtual_patients.csv"
   copy_asset_file "${PRESET_PROJECT_ASSETS_DIR}/param_values.py" "${presets_dir}/param_values.py"
+  copy_asset_file "${PRESET_PROJECT_ASSETS_DIR}/loop_config.py" "${presets_dir}/loop_config.py"
 }
 
 copy_preset_intervention_project_assets() {
@@ -622,6 +419,14 @@ apply_patch_once() {
 
   log "Applying $(basename "${patch_file}")"
   git -C "${repo_dir}" apply "${patch_file}" || die "$(basename "${patch_file}") no longer applies to ${repo_dir}; update it for the pinned commit"
+}
+
+patch_simulator_sources() {
+  local simulator_dir
+  simulator_dir="$1"
+
+  apply_patch_once "${simulator_dir}" "${PATCHES_DIR}/data-science-simulator-debug-artifacts-opt-in.patch"
+  apply_patch_once "${simulator_dir}" "${PATCHES_DIR}/data-science-simulator-pin-data-science-models.patch"
 }
 
 patch_swift_sources() {
@@ -849,8 +654,7 @@ main() {
   clone_at_commit "data-science-simulator" "${DATA_SCIENCE_SIMULATOR_REPO}" "${DATA_SCIENCE_SIMULATOR_COMMIT}" "${simulator_dir}"
   clone_at_commit "LoopAlgorithmToPython" "${LOOP_ALGORITHM_TO_PYTHON_REPO}" "${LOOP_ALGORITHM_TO_PYTHON_COMMIT}" "${bridge_dir}"
   clone_at_commit "LoopAlgorithm" "${LOOP_ALGORITHM_REPO}" "${LOOP_ALGORITHM_COMMIT}" "${loop_algorithm_dir}"
-  patch_simulator_setup_for_editable_install "${simulator_dir}"
-  replace_simulator_library_scripts "${simulator_dir}"
+  patch_simulator_sources "${simulator_dir}"
   copy_preset_project_assets "${simulator_dir}"
   copy_preset_intervention_project_assets "${simulator_dir}"
 
@@ -860,7 +664,6 @@ main() {
 
   if [ "${CREATE_CONDA_ENV}" = "1" ]; then
     create_or_update_conda_env "${simulator_dir}"
-    replace_conda_library_scripts
   fi
 
   write_activation_helper

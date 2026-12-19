@@ -1,5 +1,6 @@
 import datetime
 from datetime import timedelta
+from functools import partial
 import gc
 import inspect
 import logging
@@ -15,7 +16,13 @@ from tidepool_data_science_simulator.models.sensor import IdealSensor
 from tidepool_data_science_simulator.models.patient import VirtualPatientModel
 from tidepool_data_science_simulator.models.pump import ContinuousInsulinPump
 from tidepool_data_science_simulator.models.controller import DoNothingController
-from tidepool_data_science_simulator.models.swift_controller import SwiftLoopController
+from loop_config import (
+    DEFAULT_INSULIN_TYPE,
+    NoScheduledBasalRecordingPump,
+    PresetSwiftLoopController,
+    build_controller_config,
+    build_heart_rate_trace,
+)
 from tidepool_data_science_simulator.makedata.make_simulation import get_canonical_simulation
 from tidepool_data_science_simulator.makedata.make_patient import (
     DATETIME_DEFAULT,
@@ -55,6 +62,18 @@ def env_list(name, default, cast=str, separator=","):
     if not value:
         return default
     return [cast(item.strip()) for item in value.split(separator) if item.strip()]
+
+
+def env_bool(name, default):
+    value = os.environ.get(name)
+    if value is None or value == '':
+        return default
+    lowered = value.strip().lower()
+    if lowered in ('1', 'true', 'yes', 'on'):
+        return True
+    if lowered in ('0', 'false', 'no', 'off'):
+        return False
+    raise ValueError(f"{name} must be a boolean like 1/0 or true/false, got {value!r}")
 
 
 def env_int(name, default):
@@ -105,7 +124,12 @@ def build_metabolic_sensitivity_sim(
     basal_rate=0.3,
     cir=20.0,
     isf=150.0,
-    controller=SwiftLoopController,
+    controller=PresetSwiftLoopController,
+    insulin_type=None,
+    emulation=None,
+    include_positive_velocity_and_rc=None,
+    populate_pump_history=True,
+    record_scheduled_basal=True,
     add_noise=False,
     sample_noise=False,
     noise_rng=None,
@@ -129,7 +153,12 @@ def build_metabolic_sensitivity_sim(
     Parameters:
     start_glucose_value: glucose value at the start of the simulation
     basal_rate, cir, isf: human metabolism model EGP, CIR, and ISF
-    controller: SwiftLoopController or DoNothingController
+    controller: PresetSwiftLoopController or DoNothingController
+    insulin_type: LoopAlgorithm insulin model for dose sizing and dose history
+    emulation: LoopAlgorithm emulation option, e.g. 'loop-1.0'
+    include_positive_velocity_and_rc: None keeps upstream's per-mode default
+    populate_pump_history: False reproduces runs made before upstream's initial-IOB fix
+    record_scheduled_basal: the other half of that fix; False reproduces the old behaviour
     add_noise: noise between controller and human metabolism model parameters
     sample_noise: whether to uniformly sample noise
     noise_rng: numpy Generator used for noise draws (required when add_noise is True)
@@ -261,14 +290,38 @@ def build_metabolic_sensitivity_sim(
         (target_end_time, datetime.time(23, 59, 59)): BasalRate(basal_rate, 'mg/dL'),
     }
 
+    # Upstream builds a 5-minute heart-rate trace that runs one step past the end
+    # of the activity; this covers exactly the activity window.
+    patient_config.hr_trace = build_heart_rate_trace(
+        pa_timeline, t0, duration_hrs, heart_rate_trace=heart_rate_trace
+    )
+
+    # get_canonical_controller calls controller_class(t0, controller_config), so the
+    # extra arguments are bound here. partial of a module-level class stays picklable,
+    # which the multiprocess runner needs.
+    controller_config = None
+    controller_class = controller
+    if isinstance(controller, type) and issubclass(controller, PresetSwiftLoopController):
+        t0, controller_config = build_controller_config(
+            t0,
+            insulin_type=insulin_type or DEFAULT_INSULIN_TYPE,
+            include_positive_velocity_and_rc=include_positive_velocity_and_rc,
+        )
+        controller_class = partial(
+            controller,
+            emulation=emulation,
+            populate_pump_history=populate_pump_history,
+        )
+
     t0, sim = get_canonical_simulation(
+        controller_config=controller_config,
         patient_config=patient_config,
         patient_class=VirtualPatientModel,
         sensor_config=sensor_config,
         sensor_class=IdealSensor,
         pump_config=pump_config,
-        pump_class=ContinuousInsulinPump,
-        controller_class=controller,
+        pump_class=ContinuousInsulinPump if record_scheduled_basal else NoScheduledBasalRecordingPump,
+        controller_class=controller_class,
         multiprocess=True,
         duration_hrs=duration_hrs,
     )
@@ -307,6 +360,20 @@ if __name__ == "__main__":
     unknown_noise_conditions = set(noise_conditions) - set(NOISE_CONDITIONS)
     if unknown_noise_conditions:
         raise ValueError(f"PRESET_NOISE_CONDITIONS has unknown values {sorted(unknown_noise_conditions)}; expected some of {NOISE_CONDITIONS}")
+    # Loop configuration. The defaults are upstream's current behaviour; the two
+    # switches below reproduce runs made before upstream changed it.
+    #   PRESET_INCLUDE_POSITIVE_VELOCITY_AND_RC=1 restores the old value under
+    #     automatic bolus, where upstream now sends False.
+    #   PRESET_POPULATE_PUMP_HISTORY=0 skips upstream's pre-Loop basal history
+    #     fill, and PRESET_RECORD_SCHEDULED_BASAL=0 stops the pump recording its
+    #     own scheduled basal. Together they restore the empty insulin on board
+    #     at t=0 that runs had before upstream's fix.
+    insulin_type = os.environ.get('PRESET_INSULIN_TYPE') or None
+    emulation = os.environ.get('PRESET_EMULATION') or None
+    include_positive_velocity_and_rc = env_bool('PRESET_INCLUDE_POSITIVE_VELOCITY_AND_RC', None)
+    populate_pump_history = env_bool('PRESET_POPULATE_PUMP_HISTORY', True)
+    record_scheduled_basal = env_bool('PRESET_RECORD_SCHEDULED_BASAL', True)
+
     batch_size = env_int('PRESET_BATCH_SIZE', 144)
     num_procs = env_int('PRESET_NUM_PROCS', 48)
 
@@ -418,7 +485,7 @@ if __name__ == "__main__":
                                         if not use_preset:
                                             preset = NO_PRESET
                                         if use_controller:
-                                            controller = SwiftLoopController
+                                            controller = PresetSwiftLoopController
                                         else:
                                             controller = DoNothingController
 
@@ -446,6 +513,11 @@ if __name__ == "__main__":
                                             cir=cir,
                                             isf=isf,
                                             controller=controller,
+                                            insulin_type=insulin_type,
+                                            emulation=emulation,
+                                            include_positive_velocity_and_rc=include_positive_velocity_and_rc,
+                                            populate_pump_history=populate_pump_history,
+                                            record_scheduled_basal=record_scheduled_basal,
                                             add_noise=add_noise,
                                             sample_noise=sample_noise,
                                             noise_rng=get_noise_rng(experiment_name, seed_name),

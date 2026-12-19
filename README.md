@@ -14,11 +14,13 @@ The script clones these repositories as siblings under `workspace/` and checks o
 
 | Repository | Commit |
 | --- | --- |
-| `https://github.com/tidepool-org/data-science-simulator.git` | `2f486457c36a96331571bf355324d19cc99a900f` |
+| `https://github.com/tidepool-org/data-science-simulator.git` | `26eaf03037c7e3038da223affaff1e3be7fd9842` |
 | `https://github.com/tidepool-org/LoopAlgorithmToPython.git` | `d555ca707dab46b42c9485a3925e263bb09e021a` |
 | `https://github.com/tidepool-org/LoopAlgorithm.git` | `7d33682ce4d3f9c9e4826c45bdefb056d500fb7e` |
 
 It then points `LoopAlgorithmToPython` at the local pinned `LoopAlgorithm` checkout, applies the patches in `provisioning_assets/patches/`, builds the Swift dynamic library, and creates/updates the `tidepool-data-science-simulator-swift` conda environment from the simulator repo's `conda-environment-swift.yml`.
+
+The simulator checkout is upstream's own code. Two patches change it, neither of which affects simulation results; everything the preset projects need beyond upstream's defaults is configured by the projects themselves. See [provisioning_assets/OVERRIDES.md](provisioning_assets/OVERRIDES.md).
 
 Upstream `LoopAlgorithmToPython` still targets the older HealthKit-based `LoopAlgorithm` API, so `LoopAlgorithmToPython-loop-quantity-port.patch` ports it to `LoopQuantity`/`LoopUnit`. Each patch file starts with a note explaining why it is needed. If a pin is bumped and a patch no longer applies, provisioning stops with an error naming the patch.
 
@@ -26,7 +28,7 @@ Upgrading from an older provisioned workspace: the existing `workspace/LoopAlgor
 
 ## Local Provisioning Assets
 
-Local simulator patches, conda package overrides, and the preset validation and preset intervention comparison projects live under `provisioning_assets/` (see [provisioning_assets/README.md](provisioning_assets/README.md)). The provisioner copies those assets into the workspace after checking out the pinned upstream repositories.
+Patches and the preset validation and preset intervention comparison projects live under `provisioning_assets/` (see [provisioning_assets/README.md](provisioning_assets/README.md)). The provisioner copies those assets into the workspace after checking out the pinned upstream repositories.
 
 The preset validation project is installed to:
 
@@ -85,6 +87,19 @@ Each arm runs under two controller insulin options:
 | `UltraRapidActingInsulin` | `fiasp` for all VPs | `fiasp` for all VPs |
 
 The preset validation script does not use emulation or insulin options. Its controller uses the default insulin type (`novolog`, which LoopAlgorithm runs on the `rapidActingAdult` model).
+
+## Reproducing Older Results
+
+Upstream has changed two behaviours that move simulation results. Both are on by default. To compare
+against reference data produced before them, set all three of these and the results reproduce exactly:
+
+```bash
+PRESET_INCLUDE_POSITIVE_VELOCITY_AND_RC=1 PRESET_POPULATE_PUMP_HISTORY=0 PRESET_RECORD_SCHEDULED_BASAL=0
+```
+
+The first restores the value Loop used to receive under automatic bolus. The other two are the two
+halves of upstream's fix for empty insulin on board at t=0. See
+[provisioning_assets/OVERRIDES.md](provisioning_assets/OVERRIDES.md) for what each one does.
 
 The comparison is installed to:
 

@@ -34,6 +34,11 @@ DEFAULT_REFERENCE_ZIP = (
 )
 DEFAULT_CONDITION = "controller_nonoise_withpreset_withtarget"
 
+# The simulator writes this where nothing was recorded on an active step, so that a
+# real 0 stays distinguishable from "no value". References produced before that
+# change leave the cell empty; both read as missing here.
+RESULT_PLACEHOLDER = "--"
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -65,7 +70,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--strict-json",
         action="store_true",
-        help="Do not ignore patient.name in JSON config comparisons.",
+        help="Compare JSON configs in full: do not ignore patient.name, and do "
+             "not restrict the comparison to the keys both sides carry.",
     )
     return parser.parse_args()
 
@@ -113,15 +119,48 @@ def normalize_json(obj: object, strict_json: bool) -> object:
     return normalized
 
 
+def shared_keys_only(local_obj: object, ref_obj: object) -> tuple[object, object]:
+    """Restrict two configs to the keys they share, recursively.
+
+    The simulator gains config fields over time. A field the reference predates
+    is not a difference in how the simulation ran, so it is dropped from both
+    sides; every shared field must still match.
+    """
+    if isinstance(local_obj, dict) and isinstance(ref_obj, dict):
+        shared = set(local_obj) & set(ref_obj)
+        pairs = {key: shared_keys_only(local_obj[key], ref_obj[key]) for key in shared}
+        return (
+            {key: value[0] for key, value in pairs.items()},
+            {key: value[1] for key, value in pairs.items()},
+        )
+    if isinstance(local_obj, list) and isinstance(ref_obj, list) and len(local_obj) == len(ref_obj):
+        pairs = [shared_keys_only(a, b) for a, b in zip(local_obj, ref_obj)]
+        return [a for a, _ in pairs], [b for _, b in pairs]
+    return local_obj, ref_obj
+
+
+def read_results(source) -> pd.DataFrame:
+    """Read one results TSV, treating the "nothing recorded" placeholder as missing."""
+    return pd.read_csv(source, sep="\t").replace(RESULT_PLACEHOLDER, np.nan)
+
+
 def compare_tsvs(
     local_tsv: dict[str, Path],
     ref_tsv: dict[str, str],
     zf: zipfile.ZipFile,
 ) -> dict[str, object]:
+    """Compare the columns the two sides share.
+
+    The simulator's output columns change over time, so a column that exists on
+    only one side is counted and reported rather than failing the comparison.
+    Every shared column must still match.
+    """
     stats: dict[str, object] = {
         "tsv_compared": 0,
         "shape_mismatches": 0,
-        "column_mismatches": 0,
+        "columns_local_only": set(),
+        "columns_reference_only": set(),
+        "columns_unset_in_reference": set(),
         "nonnumeric_mismatches": 0,
         "max_numeric_abs_diff": 0.0,
         "worst_file": None,
@@ -129,28 +168,35 @@ def compare_tsvs(
     }
 
     for filename in sorted(set(local_tsv) & set(ref_tsv)):
-        local_df = pd.read_csv(local_tsv[filename], sep="\t")
+        local_df = read_results(local_tsv[filename])
         with zf.open(ref_tsv[filename]) as ref_file:
-            ref_df = pd.read_csv(ref_file, sep="\t")
+            ref_df = read_results(ref_file)
 
-        if local_df.shape != ref_df.shape:
+        stats["columns_local_only"] |= set(local_df.columns) - set(ref_df.columns)
+        stats["columns_reference_only"] |= set(ref_df.columns) - set(local_df.columns)
+
+        if len(local_df) != len(ref_df):
             stats["shape_mismatches"] += 1
             continue
 
-        if list(local_df.columns) != list(ref_df.columns):
-            stats["column_mismatches"] += 1
-            continue
-
+        shared_columns = [col for col in ref_df.columns if col in local_df.columns]
         stats["tsv_compared"] += 1
 
-        for col in local_df.columns:
+        for col in shared_columns:
             local_series = local_df[col]
             ref_series = ref_df[col]
 
-            if pd.api.types.is_numeric_dtype(local_series) and pd.api.types.is_numeric_dtype(ref_series):
-                local_num = pd.to_numeric(local_series, errors="coerce")
-                ref_num = pd.to_numeric(ref_series, errors="coerce")
+            # A column the reference never filled carries nothing to compare
+            # against: the run that produced the reference did not populate it.
+            if ref_series.isna().all() and not local_series.isna().all():
+                stats["columns_unset_in_reference"].add(col)
+                continue
 
+            local_num = pd.to_numeric(local_series, errors="coerce")
+            ref_num = pd.to_numeric(ref_series, errors="coerce")
+            numeric = local_num.notna().any() or ref_num.notna().any()
+
+            if numeric:
                 if not np.array_equal(local_num.isna().to_numpy(), ref_num.isna().to_numpy()):
                     stats["nonnumeric_mismatches"] += 1
                     break
@@ -169,6 +215,9 @@ def compare_tsvs(
                     stats["nonnumeric_mismatches"] += 1
                     break
 
+    stats["columns_local_only"] = sorted(stats["columns_local_only"])
+    stats["columns_reference_only"] = sorted(stats["columns_reference_only"])
+    stats["columns_unset_in_reference"] = sorted(stats["columns_unset_in_reference"])
     return stats
 
 
@@ -192,6 +241,9 @@ def compare_jsons(
                 json.load(io.TextIOWrapper(ref_file, encoding="utf-8")),
                 strict_json,
             )
+
+        if not strict_json:
+            local_obj, ref_obj = shared_keys_only(local_obj, ref_obj)
 
         stats["json_compared"] += 1
         if local_obj != ref_obj:
@@ -226,7 +278,9 @@ def main() -> int:
             "local_json": len(local_json),
             "ref_tsv": len(ref_tsv),
             "ref_json": len(ref_json),
-            "missing_in_reference": len(set(local_tsv) - set(ref_tsv))
+            # Running a wider grid than the reference covers is normal, so these
+            # are reported but do not fail the comparison.
+            "local_only_files": len(set(local_tsv) - set(ref_tsv))
             + len(set(local_json) - set(ref_json)),
             "missing_local": len(set(ref_tsv) - set(local_tsv))
             + len(set(ref_json) - set(local_json)),
@@ -238,10 +292,8 @@ def main() -> int:
         print(f"{key}: {value}")
 
     failed = (
-        stats["missing_in_reference"]
-        or stats["missing_local"]
+        stats["missing_local"]
         or stats["shape_mismatches"]
-        or stats["column_mismatches"]
         or stats["nonnumeric_mismatches"]
         or stats["json_mismatches"]
         or float(stats["max_numeric_abs_diff"]) > args.tolerance

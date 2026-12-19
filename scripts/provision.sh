@@ -8,7 +8,7 @@ LOOP_ALGORITHM_TO_PYTHON_REPO="https://github.com/tidepool-org/LoopAlgorithmToPy
 LOOP_ALGORITHM_TO_PYTHON_COMMIT="d555ca707dab46b42c9485a3925e263bb09e021a"
 
 LOOP_ALGORITHM_REPO="https://github.com/tidepool-org/LoopAlgorithm.git"
-LOOP_ALGORITHM_COMMIT="ab55554f72ac191a3698392b447f72117c02cc2d"
+LOOP_ALGORITHM_COMMIT="7d33682ce4d3f9c9e4826c45bdefb056d500fb7e"
 
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-tidepool-data-science-simulator-swift}"
 CONDA_SOLVER="${CONDA_SOLVER:-libmamba}"

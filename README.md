@@ -16,7 +16,7 @@ The script clones these repositories as siblings under `workspace/` and checks o
 | --- | --- |
 | `https://github.com/tidepool-org/data-science-simulator.git` | `2f486457c36a96331571bf355324d19cc99a900f` |
 | `https://github.com/tidepool-org/LoopAlgorithmToPython.git` | `d555ca707dab46b42c9485a3925e263bb09e021a` |
-| `https://github.com/tidepool-org/LoopAlgorithm.git` | `ab55554f72ac191a3698392b447f72117c02cc2d` |
+| `https://github.com/tidepool-org/LoopAlgorithm.git` | `7d33682ce4d3f9c9e4826c45bdefb056d500fb7e` |
 
 It then points `LoopAlgorithmToPython` at the local pinned `LoopAlgorithm` checkout, applies the patches in `provisioning_assets/patches/`, builds the Swift dynamic library, and creates/updates the `tidepool-data-science-simulator-swift` conda environment from the simulator repo's `conda-environment-swift.yml`.
 

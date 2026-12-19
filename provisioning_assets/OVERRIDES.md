@@ -19,7 +19,7 @@ Line references point to the files in this repository as of the commit that last
 | `data-science-simulator` | Cloned by `provision.sh` | [`2f486457`](https://github.com/tidepool-org/data-science-simulator/tree/2f486457c36a96331571bf355324d19cc99a900f) (pinned) |
 | `tidepool-data-science-models` | `conda-environment-swift.yml`, `git+https://github.com/tidepool-org/data-science-models` | [`47a77bd1`](https://github.com/tidepool-org/data-science-models/tree/47a77bd1db61caa12a796bf777114f6bf6912b01) (not pinned; see below) |
 | `LoopAlgorithmToPython` | Cloned by `provision.sh` | [`d555ca70`](https://github.com/tidepool-org/LoopAlgorithmToPython/tree/d555ca707dab46b42c9485a3925e263bb09e021a) (pinned) |
-| `LoopAlgorithm` | Cloned by `provision.sh` | [`ab55554f`](https://github.com/tidepool-org/LoopAlgorithm/tree/ab55554f72ac191a3698392b447f72117c02cc2d) (pinned) |
+| `LoopAlgorithm` | Cloned by `provision.sh` | [`7d33682c`](https://github.com/tidepool-org/LoopAlgorithm/tree/7d33682ce4d3f9c9e4826c45bdefb056d500fb7e) (pinned) |
 
 > **Note:** `tidepool-data-science-models` is not pinned. The simulator's conda environment installs the default branch as it is at provisioning time, and the overrides then replace two of its files. If upstream changes those files, provisioning will overwrite the changes without warning. `47a77bd1` was the latest commit when this document was written. To find the commit in a given environment, read `direct_url.json` in the package's `.dist-info` directory under `site-packages`.
 

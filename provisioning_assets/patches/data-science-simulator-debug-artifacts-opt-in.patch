@@ -1,0 +1,111 @@
+Make upstream's per-step debugging artifacts opt-in.
+
+Two places write debugging output unconditionally. Both are harmless for a
+handful of simulations and unusable for the preset grids, which run tens of
+thousands.
+
+1. SwiftLoopController.get_loop_recommendations writes loop_algo_input_<ts>.json
+   and loop_algo_output_<ts>.json at every 5-minute step, falling back to the
+   current working directory when loop_algo_io_dir is None. A 32,000-sim run at
+   ~85 steps each would write about 5.4 million files into the directory the
+   script was launched from, and parallel slices of the same grid would
+   overwrite each other's files. Both writes are now conditional on
+   loop_algo_io_dir being set.
+
+2. Simulation.run configures a DEBUG file log per child process under
+   ~/data/simulator/logs, a hardcoded path it does not create. When that
+   directory is absent every child dies of FileNotFoundError before putting its
+   result on the queue, and run_simulations blocks forever in queue.get() with
+   no error. The call is now guarded: with the directory present, logging works
+   as before; without it, the child keeps the logging it inherited.
+
+Neither change alters simulation results.
+
+diff --git a/tidepool_data_science_simulator/models/simulation.py b/tidepool_data_science_simulator/models/simulation.py
+index 7ecfd5c2..7ebe51d2 100644
+--- a/tidepool_data_science_simulator/models/simulation.py
++++ b/tidepool_data_science_simulator/models/simulation.py
+@@ -182,22 +182,27 @@ class Simulation(multiprocessing.Process):
+             for handler in logging.root.handlers[:]:
+                 logging.root.removeHandler(handler)
+             
+-            # Configure root logger for this process
+-            logging.basicConfig(
+-                level=logging.DEBUG,
+-                format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+-                datefmt='%Y-%m-%d %H:%M:%S',
+-                filename=log_file,
+-                filemode='w',
+-                force=True
+-            )
+-            
+-            # Explicitly set level for simulation and controller loggers
+-            simulation_logger = logging.getLogger('tidepool_data_science_simulator.models.simulation')
+-            simulation_logger.setLevel(logging.DEBUG)
+-            
+-            controller_logger = logging.getLogger('tidepool_data_science_simulator.models.controller')
+-            controller_logger.setLevel(logging.DEBUG)
++            # Configure root logger for this process. The log directory is not
++            # created here: if it is absent, this child keeps the logging it
++            # inherited instead of dying on an unwritable path.
++            try:
++                logging.basicConfig(
++                    level=logging.DEBUG,
++                    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
++                    datefmt='%Y-%m-%d %H:%M:%S',
++                    filename=log_file,
++                    filemode='w',
++                    force=True
++                )
++            except OSError:
++                pass
++            else:
++                # Explicitly set level for simulation and controller loggers
++                simulation_logger = logging.getLogger('tidepool_data_science_simulator.models.simulation')
++                simulation_logger.setLevel(logging.DEBUG)
++
++                controller_logger = logging.getLogger('tidepool_data_science_simulator.models.controller')
++                controller_logger.setLevel(logging.DEBUG)
+ 
+         while not (self.is_finished() or early_stop_datetime == self.time):
+             self.step()
+diff --git a/tidepool_data_science_simulator/models/swift_controller.py b/tidepool_data_science_simulator/models/swift_controller.py
+index 3bfad9ed..e3af4e16 100644
+--- a/tidepool_data_science_simulator/models/swift_controller.py
++++ b/tidepool_data_science_simulator/models/swift_controller.py
+@@ -313,26 +313,25 @@ class SwiftLoopController(LoopController):
+             format_string = r'%Y-%m-%dT%H:%M:%SZ'
+             timestamp_str = self.time.strftime(format_string)
+             
++            input_filename = output_filename = None
+             if self.loop_algo_io_dir is not None:
+                 input_filename = os.path.join(self.loop_algo_io_dir, f"loop_algo_input_{timestamp_str}.json")
+                 output_filename = os.path.join(self.loop_algo_io_dir, f"loop_algo_output_{timestamp_str}.json")
+-            else:
+-                # Fallback to current directory for backward compatibility
+-                input_filename = f"loop_algo_input_{timestamp_str}.json"
+-                output_filename = f"loop_algo_output_{timestamp_str}.json"
+-            
++
+             # Write out input dict to file
+-            with open(input_filename, 'w') as f:
+-                json.dump(loop_inputs_dict, f, indent=4)
+-            
++            if input_filename is not None:
++                with open(input_filename, 'w') as f:
++                    json.dump(loop_inputs_dict, f, indent=4)
++
+             # Get Loop recommendations
+             swift_output = get_loop_recommendations(loop_inputs_dict)
+             swift_output_decode = swift_output.decode('utf-8')
+             swift_output_json = json.loads(swift_output_decode)
+ 
+             # Write out output dict to file
+-            with open(output_filename, 'w') as f:
+-                json.dump(swift_output_json, f, indent=4)
++            if output_filename is not None:
++                with open(output_filename, 'w') as f:
++                    json.dump(swift_output_json, f, indent=4)
+ 
+             # Compute the prediction/effect/COB payload from the SAME input dict
+             # (DRY), but ONLY when Loop produced a recommendation. Degenerate inputs

@@ -15,7 +15,6 @@ Results go to <save root>/<insulin option>/<arm>_<noise condition>/<sim name>.ts
 Pump settings noise is seeded from the grid point only (not the arm or insulin option), so every arm
 of a grid point sees identical pump basal/CIR/ISF. Matched pairs share a file name across the arm folders.
 """
-import functools
 import gc
 import math
 import os
@@ -29,6 +28,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PRESETS_DIR = os.path.join(SCRIPT_DIR, '..', 'presets')
 sys.path.insert(0, PRESETS_DIR)
 
+from loop_config import PresetSwiftLoopController
 from t1dexi_preset_validation import (
     NO_PRESET,
     NOISE_CONDITIONS,
@@ -42,7 +42,6 @@ from t1dexi_preset_validation import (
 from param_values import metabolism_model_params
 
 from tidepool_data_science_simulator.makedata.make_patient import DATETIME_DEFAULT
-from tidepool_data_science_simulator.models.swift_controller import SwiftLoopController
 from tidepool_data_science_simulator.models.events import CarbTimeline, BolusTimeline, PhysicalActivityTimeline
 from tidepool_data_science_simulator.models.measures import Bolus, PhysicalActivity
 
@@ -55,21 +54,6 @@ PRESET_BY_ACTIVITY = {
 }
 
 RAISED_TARGET = (150, 170)
-
-
-class ArmSwiftLoopController(SwiftLoopController):
-    """
-    SwiftLoopController with an arm's emulation and insulin type. Both are set at construction because
-    Simulation.__init__ already asks the controller for its t=0 recommendation; setting them on a
-    built sim would leave that first decision on the default (automatic bolus, novolog) settings.
-    """
-
-    def __init__(self, time, controller_config, emulation=None, insulin_type=None, **kwargs):
-        super().__init__(time, controller_config, **kwargs)
-        settings = self.controller_config.controller_settings
-        if emulation:
-            settings['emulation'] = emulation
-        settings['insulin_type'] = insulin_type
 
 
 INSULIN_OPTIONS = ['RapidActingInsulin', 'UltraRapidActingInsulin']
@@ -198,11 +182,13 @@ if __name__ == "__main__":
                                         basal_rate=vp['basal_rate'],
                                         cir=vp['cir'],
                                         isf=vp['isf'],
-                                        controller=functools.partial(
-                                            ArmSwiftLoopController,
-                                            emulation=arm['emulation'],
-                                            insulin_type=insulin_type,
-                                        ),
+                                        controller=PresetSwiftLoopController,
+                                        # Both reach Loop at construction: Simulation.__init__ already
+                                        # asks the controller for its t=0 recommendation, so setting
+                                        # them on a built sim would leave that first decision on the
+                                        # defaults.
+                                        emulation=arm['emulation'],
+                                        insulin_type=insulin_type,
                                         add_noise=add_noise,
                                         sample_noise=sample_noise,
                                         # Seeded by grid point only, so all arms and insulin options draw identical pump noise
